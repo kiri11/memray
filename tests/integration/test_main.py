@@ -84,12 +84,15 @@ def track_and_wait(output_dir, sleep_after=100):
         assert f.read() == "done"
 
 
-def _wait_until_process_blocks(pid: int) -> None:
-    # Sleep longer on GitHub Actions macOS runners to reduce test flakiness
-    default_sleep = 5.0 if "GITHUB_ACTIONS" in os.environ else 1.0
+def _wait_until_process_blocks(proc: subprocess.Popen, message: str) -> None:
     if "linux" not in sys.platform:
-        time.sleep(default_sleep)
-        return
+        for line in proc.stderr:
+            if message in (line.decode() if isinstance(line, bytes) else line):
+                # The log line precedes the blocking call by a few instructions
+                time.sleep(0.1)
+                return
+        raise AssertionError(f"{message!r} was not logged")
+    default_sleep = 5.0 if "GITHUB_ACTIONS" in os.environ else 1.0
     # Signal numbers from https://filippo.io/linux-syscall-table/
     arch = platform.machine()
     if arch == "x86_64":
@@ -110,7 +113,7 @@ def _wait_until_process_blocks(pid: int) -> None:
     syscalls_to_wait = {sleep_syscall, clock_nanosleep, connect_syscall, accept_syscall}
     current_syscall = ""
     while True:
-        syscall = Path(f"/proc/{pid}/syscall")
+        syscall = Path(f"/proc/{proc.pid}/syscall")
         current_syscall, *_ = syscall.read_text().split()
         if current_syscall.strip() in syscalls_to_wait:
             return
@@ -1658,6 +1661,7 @@ class TestLiveRemoteSubcommand:
                 sys.executable,
                 "-m",
                 "memray",
+                "-vv",
                 "run",
                 "--live-remote",
                 "--live-port",
@@ -1668,7 +1672,7 @@ class TestLiveRemoteSubcommand:
             stdout=subprocess.PIPE,
         )
 
-        _wait_until_process_blocks(server.pid)
+        _wait_until_process_blocks(server, "Waiting for connections")
 
         client = subprocess.Popen(
             [
@@ -1794,6 +1798,7 @@ class TestLiveRemoteSubcommand:
                 sys.executable,
                 "-m",
                 "memray",
+                "-vv",
                 "run",
                 "--live-port",
                 str(free_port),
@@ -1806,7 +1811,7 @@ class TestLiveRemoteSubcommand:
             text=True,
         )
 
-        _wait_until_process_blocks(server.pid)
+        _wait_until_process_blocks(server, "Waiting for connections")
 
         client = subprocess.Popen(
             [
@@ -1850,6 +1855,7 @@ class TestLiveRemoteSubcommand:
                 sys.executable,
                 "-m",
                 "memray",
+                "-vv",
                 "run",
                 "--live-remote",
                 str(simple_test_file),
@@ -1865,7 +1871,7 @@ class TestLiveRemoteSubcommand:
         # WHEN
         server.stdout.readline()  # wait for the startup message
         # Ensure that it's waiting on the socket
-        _wait_until_process_blocks(server.pid)
+        _wait_until_process_blocks(server, "Waiting for connections")
 
         server.send_signal(signal.SIGINT)
         try:
@@ -1888,6 +1894,7 @@ class TestLiveRemoteSubcommand:
                 sys.executable,
                 "-m",
                 "memray",
+                "-vv",
                 "live",
                 str(free_port),
             ],
@@ -1899,7 +1906,7 @@ class TestLiveRemoteSubcommand:
         )
 
         # Ensure that it's waiting on the socket
-        _wait_until_process_blocks(client.pid)
+        _wait_until_process_blocks(client, "No connection")
 
         # WHEN
         client.send_signal(signal.SIGINT)
